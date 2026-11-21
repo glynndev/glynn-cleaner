@@ -36,10 +36,23 @@ def suggest_email_fix(email: str) -> str | None:
     typo_fixes = {
         "gamil.com": "gmail.com",
         "gnail.com": "gmail.com",
+        "gmaill.com": "gmail.com",
+        "gmali.com": "gmail.com",
+        "gmai.com": "gmail.com",
+
         "hotnail.com": "hotmail.com",
         "hotmai.com": "hotmail.com",
+        "hotmial.com": "hotmail.com",
+        "hotmial.co.uk": "hotmail.co.uk",
+
         "yaho.com": "yahoo.com",
+        "yahhoo.com": "yahoo.com",
+        "yahooo.com": "yahoo.com",
+
         "outlok.com": "outlook.com",
+        "outloo.com": "outlook.com",
+
+        "iclod.com": "icloud.com",
     }
 
     for wrong, correct in typo_fixes.items():

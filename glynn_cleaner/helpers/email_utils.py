@@ -127,6 +127,15 @@ def _passes_domain_rules(email: str) -> bool:
 
 def is_valid_email_strict(email: str) -> bool:
     email = _normalise_email(email)
+
+    try:
+        _, domain = email.split("@", 1)
+    except ValueError:
+        return False
+
+    if domain.lower() in COMMON_PROVIDER_DOMAINS:
+        return False
+
     return (
         _passes_format_rules(email)
         and _passes_security_rules(email)
@@ -152,12 +161,14 @@ def is_valid_email(email: str, strict: bool = False) -> bool:
     if email.count("@") != 1:
         return False
     local, domain = email.split("@", 1)
+    # Known provider typo domains should not be treated as valid
+    if domain.lower() in COMMON_PROVIDER_DOMAINS:
+        return False
     if not local or not domain:
         return False
     if "." not in domain:
         return False
     return True
-
 
 def suggest_email_fix(email: str) -> str:
     email = _normalise_email(email)
@@ -204,6 +215,7 @@ COMMON_PROVIDER_DOMAINS = {
     "hotmial.com": "hotmail.com",
     "outlok.com": "outlook.com",
     "yaho.com": "yahoo.com",
+    "yahhoo.com": "yahoo.com",
     "icloud.co": "icloud.com",
 }
 

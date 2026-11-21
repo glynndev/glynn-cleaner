@@ -210,6 +210,10 @@ def clean_data(input_path: str, output_path: str, mode: str = "simple",
 
     df = df.map(lambda x: x.strip() if isinstance(x, str) else x)
 
+    df["email_original"] = df["email"]
+
+    df["date_of_birth_original"] = df["date_of_birth"]
+
     # Step 4 — Capitalise names
     log_info(f"[{step}/{total_steps}] Applying name capitalisation")
     step += 1
@@ -418,10 +422,39 @@ def clean_data(input_path: str, output_path: str, mode: str = "simple",
         save_csv(df, output_path)
 
         if len(quarantine_df) > 0:
+
+            if mode == "simple":
+                quarantine_df = quarantine_df.drop(
+                    columns=["email_suggested_fix"],
+                    errors="ignore"
+                )
+
             quarantine_path = output_path.replace(
                 ".csv",
                 "_quarantined.csv"
             )
+
+            if mode == "simple":
+
+                # Restore original source values
+                quarantine_df["email"] = (
+                    quarantine_df["email_original"]
+                )
+
+                quarantine_df["date_of_birth"] = (
+                    quarantine_df["date_of_birth_original"]
+                )
+
+                # Remove duplicate technical columns
+                quarantine_df = quarantine_df.drop(
+                    columns=[
+                        "email_original",
+                        "date_of_birth_original",
+                        "date_of_birth_raw",
+                        "date_of_birth_cleaned",
+                    ],
+                    errors="ignore"
+                )
 
             save_csv(
                 quarantine_df,
@@ -525,6 +558,41 @@ Final row count: {final_count}
 """
     report_path = output_path.replace(".csv", "_report.txt")
     save_text_report(report_text.strip(), report_path)
+
+    if not summary_only:
+
+        summary_df = pd.DataFrame(
+            list(summary.items()),
+            columns=["Metric", "Value"]
+        )
+
+        with ExcelWriter(
+            workbook_path,
+            engine="openpyxl"
+        ) as writer:
+
+            df.to_excel(
+                writer,
+                sheet_name="Cleaned Data",
+                index=False
+            )
+
+            quarantine_df.to_excel(
+                writer,
+                sheet_name="Quarantined Rows",
+                index=False
+            )
+
+            summary_df.to_excel(
+                writer,
+                sheet_name="Summary",
+                index=False
+            )
+
+        log_info(
+            f"Workbook updated with Summary sheet: "
+            f"{workbook_path}"
+        )   
 
     # Success banner
     log_info("==============================================")
