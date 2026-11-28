@@ -180,3 +180,416 @@ def test_disposable_email_simple_strict_is_quarantined(tmp_path):
     assert quarantined.loc[0, "email"] == "test@mailinator.com"
 
     assert quarantined.loc[0, "quarantine_reason"] == "Invalid email"
+
+def test_invalid_email_simple_lenient_is_retained(tmp_path):
+    """
+    Simple + Lenient
+
+    Invalid emails should be retained in lenient mode.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "invalidemail",
+                "date_of_birth": "01/01/1990",
+                "notes": "Invalid email test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="lenient",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    assert len(cleaned) == 1
+
+def test_invalid_email_simple_strict_is_quarantined(tmp_path):
+    """
+    Simple + Strict
+
+    Invalid emails should be excluded from the
+    cleaned dataset and moved to quarantine.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "invalidemail",
+                "date_of_birth": "01/01/1990",
+                "notes": "Invalid email test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="strict",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    quarantine_file = str(output_file).replace(
+        ".csv",
+        "_quarantined.csv"
+    )
+
+    assert Path(quarantine_file).exists(), (
+        "Expected quarantine file to be created "
+        "for invalid email in Simple + Strict mode"
+    )
+
+    quarantined = pd.read_csv(quarantine_file)
+
+    assert len(cleaned) == 0
+
+    assert len(quarantined) == 1
+
+    assert quarantined.loc[0, "email"] == "invalidemail"
+
+    assert quarantined.loc[0, "quarantine_reason"] == "Invalid email"
+
+def test_invalid_dob_simple_lenient_is_retained(tmp_path):
+    """
+    Simple + Lenient
+
+    Invalid dates of birth should be retained in lenient mode.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "amy@example.com",
+                "date_of_birth": "99/99/9999",
+                "notes": "Invalid DOB test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="lenient",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    assert len(cleaned) == 1
+
+def test_invalid_dob_simple_strict_is_quarantined(tmp_path):
+    """
+    Simple + Strict
+
+    Invalid dates of birth should be excluded from the
+    cleaned dataset and moved to quarantine.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "amy@example.com",
+                "date_of_birth": "99/99/9999",
+                "notes": "Invalid DOB test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="strict",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    quarantine_file = str(output_file).replace(
+        ".csv",
+        "_quarantined.csv"
+    )
+
+    assert Path(quarantine_file).exists(), (
+        "Expected quarantine file to be created "
+        "for invalid date of birth in Simple + Strict mode"
+    )
+
+    quarantined = pd.read_csv(quarantine_file)
+
+    assert len(cleaned) == 0
+
+    assert len(quarantined) == 1
+
+    assert quarantined.loc[0, "date_of_birth"] == "99/99/9999"
+
+    assert quarantined.loc[0, "quarantine_reason"] == "Invalid date"
+
+def test_missing_email_simple_lenient_is_retained(tmp_path):
+    """
+    Simple + Lenient
+
+    Records with missing email addresses should be retained.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "",
+                "date_of_birth": "01/01/1990",
+                "notes": "Missing email test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="lenient",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    assert len(cleaned) == 1
+
+def test_missing_email_simple_strict_is_quarantined(tmp_path):
+    """
+    Simple + Strict
+
+    Records with missing email addresses should be
+    quarantined.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "",
+                "date_of_birth": "01/01/1990",
+                "notes": "Missing email test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="strict",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    quarantine_file = str(output_file).replace(
+        ".csv",
+        "_quarantined.csv"
+    )
+
+    assert Path(quarantine_file).exists()
+
+    quarantined = pd.read_csv(quarantine_file)
+
+    assert len(cleaned) == 0
+    assert len(quarantined) == 1
+
+def test_missing_dob_simple_lenient_is_retained(tmp_path):
+    """
+    Simple + Lenient
+
+    Records with missing DOB should be retained.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "amy@example.com",
+                "date_of_birth": "",
+                "notes": "Missing DOB test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="lenient",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    assert len(cleaned) == 1
+
+def test_missing_dob_simple_strict_is_quarantined(tmp_path):
+    """
+    Simple + Strict
+
+    Records with missing DOB should be quarantined.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "amy@example.com",
+                "date_of_birth": "",
+                "notes": "Missing DOB test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="strict",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    quarantine_file = str(output_file).replace(
+        ".csv",
+        "_quarantined.csv"
+    )
+
+    assert Path(quarantine_file).exists()
+
+    quarantined = pd.read_csv(quarantine_file)
+
+    assert len(cleaned) == 0
+    assert len(quarantined) == 1
+
+def test_valid_record_simple_lenient_is_retained(tmp_path):
+    """
+    Simple + Lenient
+
+    Valid records should be retained.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "amy@example.com",
+                "date_of_birth": "01/01/1990",
+                "notes": "Valid record test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="lenient",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    assert len(cleaned) == 1
+
+    quarantine_file = str(output_file).replace(
+        ".csv",
+        "_quarantined.csv"
+    )
+
+    assert not Path(quarantine_file).exists()
+
+def test_valid_record_simple_strict_is_retained(tmp_path):
+    """
+    Simple + Strict
+
+    Valid records should not be quarantined.
+    """
+
+    df = pd.DataFrame(
+        [
+            {
+                "name": "Amy",
+                "email": "amy@example.com",
+                "date_of_birth": "01/01/1990",
+                "notes": "Valid record test",
+            }
+        ]
+    )
+
+    input_file = tmp_path / "input.csv"
+    output_file = tmp_path / "output.csv"
+
+    df.to_csv(input_file, index=False)
+
+    clean_data(
+        str(input_file),
+        str(output_file),
+        mode="simple",
+        strictness="strict",
+    )
+
+    cleaned = pd.read_csv(output_file)
+
+    assert len(cleaned) == 1
+
+    quarantine_file = str(output_file).replace(
+        ".csv",
+        "_quarantined.csv"
+    )
+
+    assert not Path(quarantine_file).exists()
