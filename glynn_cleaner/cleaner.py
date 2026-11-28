@@ -241,8 +241,21 @@ def clean_data(input_path: str, output_path: str, mode: str = "simple",
     step += 1
 
     if mode == "simple":
-        df["email"] = df["email"].apply(clean_email_simple)
-        df["email_valid"] = df["email"].apply(lambda e: is_valid_email(e))
+
+        if strict_flag:
+
+            df["email_valid"] = df["email"].apply(
+                lambda e: is_valid_email(e, strict=True)
+            )
+
+        else:
+
+            df["email"] = df["email"].apply(clean_email_simple)
+
+            df["email_valid"] = df["email"].apply(
+                lambda e: is_valid_email(e)
+            )
+
         df["email_suggested_fix"] = ""
     else:
         audit_results = df["email"].apply(clean_email_audit)
