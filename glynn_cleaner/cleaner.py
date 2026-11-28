@@ -24,6 +24,7 @@ Features:
 
 import pandas as pd
 from pandas import ExcelWriter
+from openpyxl.styles import Font
 from datetime import datetime
 import re
 from glynn_cleaner import __version__
@@ -588,6 +589,36 @@ Final row count: {final_count}
                 sheet_name="Summary",
                 index=False
             )
+
+            workbook = writer.book
+
+            header_font = Font(bold=True)
+
+            for worksheet in workbook.worksheets:
+
+                worksheet.freeze_panes = "A2"
+
+                for cell in worksheet[1]:
+                    cell.font = header_font
+
+                for column_cells in worksheet.columns:
+
+                    column_letter = column_cells[0].column_letter
+
+                    max_length = 0
+
+                    for cell in column_cells:
+
+                        if cell.value is not None:
+
+                            max_length = max(
+                                max_length,
+                                len(str(cell.value))
+                        )
+
+                    worksheet.column_dimensions[
+                        column_letter
+                    ].width = max_length + 2
 
         log_info(
             f"Workbook updated with Summary sheet: "
