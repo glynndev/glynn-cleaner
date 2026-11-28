@@ -254,6 +254,30 @@ Audit mode is designed to:
 If two records cannot be proven to represent the same individual, both are retained.
 Audit Mode never performs identity deduplication and is intended for investigation, troubleshooting, and compliance-oriented review.
 
+### Validation Behaviour Matrix
+
+The following table summarises how glynn-cleaner handles common validation scenarios across the available operating modes.
+
+| Scenario | Simple + Lenient | Simple + Strict | Audit + Lenient | Audit + Strict |
+|-----------|-----------|-----------|-----------|-----------|
+| Valid email | Keep | Keep | Keep | Keep |
+| Invalid email | Retain and flag | Quarantine | Retain and flag | Quarantine |
+| Disposable email | Retain and flag | Quarantine | Retain and flag | Quarantine |
+| Invalid date of birth | Retain and flag | Quarantine | Retain and flag | Quarantine |
+| Missing email | Retain and flag | Quarantine | Retain and flag | Quarantine |
+| Missing date of birth | Retain and flag | Quarantine | Retain and flag | Quarantine |
+| Known provider typo (e.g. `yaho.com`) | Automatically corrected where a safe fix exists | Quarantine for review | Retain original value and provide suggested fix | Quarantine and provide suggested fix |
+| Duplicate identity (valid email + valid date of birth match) | Merge records | Merge records | Retain both records | Retain both records |
+
+### Notes
+
+- **Lenient validation** prioritises maximum retention and minimises data loss.
+- **Strict validation** prioritises maximum correctness and routes problematic records to quarantine outputs.
+- **Simple Mode** focuses on producing a clean operational dataset.
+- **Audit Mode** focuses on transparency, traceability, and investigation.
+- Quarantined records are never silently discarded and remain available for review, correction, and possible reinstatement.
+- Automatic corrections are only applied when the cleaner can make a high-confidence determination.
+
 ---
 
 ### 🔎 Audit Fields
