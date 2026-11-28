@@ -40,9 +40,12 @@ A fast, reliable, analyst‑friendly CSV cleaning tool with audit mode, strict/l
 ## ✨ Overview
 `glynn-cleaner` is a command‑line data cleaning tool designed for analysts, small businesses, and anyone who needs clean, consistent CSV files without wrestling with spreadsheets. It handles common data‑quality issues automatically — blank rows, junk values, inconsistent dates, malformed emails, and more — while producing a clear summary of what was fixed.
 
-The tool supports two modes:
-- **Simple Mode** — quick cleaning with minimal intervention  
-- **Audit Mode** — detailed reporting, suggested corrections, and Excel‑safe outputs  
+The tool supports two operating modes:
+
+- Simple Mode — produces a clean operational dataset with automatic cleaning and optional strict validation.
+- Audit Mode — preserves investigation detail, suggested corrections, validation results, and audit-friendly outputs.
+
+Each mode can be combined with either lenient or strict validation, allowing you to balance data retention against data quality requirements.  
 
 Strict and lenient validation options allow you to control how aggressively the tool enforces data quality.
 
@@ -88,7 +91,9 @@ This generates:
 ---
 
 ### 4. Enable strict validation (optional)
-Strict mode enforces tighter rules and removes rows with invalid emails, dates, or junk content.
+Strict mode enforces tighter validation rules. Records that fail validation are excluded from the cleaned dataset and placed in quarantine outputs for review.
+
+This approach preserves visibility of problematic records while ensuring the final cleaned dataset contains only high-confidence records.
 
     glynn-cleaner --input input/sample.csv --output output/cleaned.csv --strictness strict
 
@@ -124,9 +129,9 @@ The cleaner processes your CSV through a structured, multi‑stage pipeline desi
 3. **Trim whitespace** — Removes leading/trailing spaces from all string fields.  
 4. **Apply name formatting** — Capitalises names and removes junk entries such as placeholder text.  
 5. **Remove junk rows** — Filters out rows that contain no meaningful data.  
-6. **Validate emails** — Checks email format and flags invalid entries (strict mode removes them).  
+6. Validate emails — Checks email format, identifies potential issues, and applies mode-specific validation rules.  
 7. **Parse dates of birth** — Converts valid dates into a consistent format and flags invalid ones.  
-8. **Apply strict filtering rules** — Removes rows with invalid or missing critical fields when strict mode is enabled.  
+8. Apply strict filtering rules — Excludes records that fail critical validation checks from the cleaned dataset and places them in quarantine outputs for review.  
 9. **Resolve duplicate identities** — In Simple Mode, records are merged only when the email address and date of birth are both valid and match exactly. Matching records are merged into a single row and notes are combined deterministically. Audit Mode does not perform identity deduplication.  
 10. **Save outputs** — Writes the cleaned CSV, a summary CSV, and a text report to the output directory.
 
@@ -190,6 +195,48 @@ No contextual information is discarded.
 
 ## 🔎 Audit Mode Explained
 
+## Validation Modes Explained
+
+glynn-cleaner supports two validation strategies:
+
+### Lenient Validation
+
+Lenient validation prioritises data retention.
+
+Records are preserved wherever possible, even if issues are detected. Validation flags and suggested corrections may be generated, but records are generally retained for review.
+
+Recommended when:
+- investigating source data quality,
+- performing exploratory analysis,
+- maximising record retention.
+
+### Strict Validation
+
+Strict validation prioritises data quality.
+
+Records that fail critical validation checks are excluded from the cleaned dataset and redirected to quarantine outputs for review.
+
+Examples include:
+- invalid email addresses,
+- disposable email domains,
+- invalid or unparseable dates,
+- records missing required identity information.
+
+Recommended when:
+- preparing HR datasets,
+- preparing CRM imports,
+- producing production-ready datasets,
+- minimising downstream data quality issues.
+
+### Mode Summary
+
+| Mode | Purpose |
+|--------|--------|
+| Simple + Lenient | Maximum retention with automatic cleaning |
+| Simple + Strict | Clean operational dataset with quarantine review |
+| Audit + Lenient | Investigation and validation with maximum transparency |
+| Audit + Strict | Detailed review of records that fail strict validation |
+
 Audit mode prioritises **transparency over minimal output**.
 
 As a result, audit outputs may still contain:
@@ -247,7 +294,7 @@ Dates that cannot be parsed reliably are marked as invalid.
 
 In lenient mode, records with invalid dates are retained and flagged.
 
-In strict mode, records with invalid dates are removed.
+In strict mode, records with invalid dates are excluded from the cleaned dataset and placed in quarantine outputs for review.
 
 ---
 
@@ -269,7 +316,7 @@ If your dataset uses alternative names, you may:
 - rename the columns before running the cleaner, or  
 - allow them to pass through unchanged.
 
-All unrecognised fields are preserved, so no data is lost unless strict mode removes the entire row due to validation failures in recognised fields.
+All unrecognised fields are preserved. If a record fails strict validation, it is excluded from the cleaned dataset and placed in quarantine outputs so that no information is silently lost.
 
 ---
 
@@ -340,10 +387,18 @@ Combined:
 
 ---
 
-## 📄 Output Files
-- Cleaned CSV  
-- Summary CSV  
+## Output Files
+
+Depending on the selected mode and validation options, glynn-cleaner may generate:
+
+- Cleaned CSV
+- Quarantined CSV
+- Summary CSV
 - Audit report (audit mode)
+- Formatted Excel workbook containing:
+  - Cleaned Data
+  - Quarantined Rows
+  - Summary
 
 ---
 
@@ -493,16 +548,30 @@ Use **audit mode** when you need to:
 
 ---
 
-### Why were some rows removed in strict mode but kept in lenient mode?
+### Why were some rows excluded from the cleaned dataset in strict mode?
 
-Lenient mode preserves all rows and flags issues.
+Lenient mode prioritises maximum data retention.
 
-Strict mode removes rows that fail essential validation rules, such as:
+Records are preserved wherever possible, even when validation issues are detected. Where applicable, validation flags and suggested corrections are provided to help users review potential problems.
+
+Strict mode prioritises maximum data quality.
+
+Records that fail critical validation checks are excluded from the cleaned dataset and placed in quarantine outputs for review. This ensures the final cleaned dataset contains only high-confidence records while still allowing users to inspect and recover records if required.
+
+Examples of records that may be quarantined in strict mode include:
+
 - invalid email addresses,
-- invalid or ambiguous dates of birth,
-- rows with insufficient identity information.
+- disposable email domains,
+- invalid or unparseable dates of birth,
+- records with missing or insufficient identity information,
+- records that fail other strict validation rules.
 
-This allows you to choose between **maximum retention** (lenient) and **maximum correctness** (strict).
+This allows you to choose between:
+
+- **Maximum retention** (lenient validation)
+- **Maximum correctness** (strict validation)
+
+Importantly, quarantined records are not silently discarded. They remain available for investigation, correction, and possible reinstatement.
 
 ---
 
