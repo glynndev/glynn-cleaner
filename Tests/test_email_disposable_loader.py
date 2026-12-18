@@ -1,27 +1,39 @@
 import builtins
 import pytest
+
 from unittest.mock import patch, MagicMock
 from pathlib import Path
+
+import glynn_cleaner.helpers.email_disposable_loader as loader
 
 from glynn_cleaner.helpers.email_disposable_loader import (
     load_disposable_domains,
     _write_cache,
     _load_cached_list,
     start_background_refresh,
-    CACHE_PATH,
 )
 
 
 @pytest.fixture(autouse=True)
-def clear_cache():
-    # Reset LRU cache before each test
+def clear_cache(tmp_path, monkeypatch):
+    """
+    Give each test its own disposable-domain cache
+    without modifying the user's real cache.
+    """
+
+    test_cache = tmp_path / "disposable_email_blacklist.conf"
+
+    monkeypatch.setattr(
+        loader,
+        "CACHE_PATH",
+        test_cache
+    )
+
     load_disposable_domains.cache_clear()
-    if CACHE_PATH.exists():
-        CACHE_PATH.unlink()
+
     yield
+
     load_disposable_domains.cache_clear()
-    if CACHE_PATH.exists():
-        CACHE_PATH.unlink()
 
 
 def test_load_remote_success(tmp_path):
@@ -35,12 +47,12 @@ def test_load_remote_success(tmp_path):
 
     assert "temp-mail.org" in domains
     assert "mailinator.com" in domains
-    assert CACHE_PATH.exists()
+    assert loader.CACHE_PATH.exists()
 
 
 def test_load_remote_failure_falls_back_to_cache(tmp_path):
     # Write a fake cache file
-    CACHE_PATH.write_text("cached.com\n", encoding="utf-8")
+    loader.CACHE_PATH.write_text("cached.com\n", encoding="utf-8")
 
     with patch("requests.get", side_effect=Exception("Network down")):
         domains = load_disposable_domains()
@@ -60,7 +72,7 @@ def test_write_cache_creates_sorted_file(tmp_path):
     domains = {"z.com", "a.com", "m.com"}
     _write_cache(domains)
 
-    text = CACHE_PATH.read_text(encoding="utf-8").splitlines()
+    text = loader.CACHE_PATH.read_text(encoding="utf-8").splitlines()
     assert text == ["a.com", "m.com", "z.com"]
 
 
