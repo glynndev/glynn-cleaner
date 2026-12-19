@@ -23,13 +23,23 @@
 
     <p><strong>Status:</strong> {{ status }}</p>
 
-    <form action="/job/{{ job_id }}/checkout" method="post">
+    {% if tier == "free" %}
 
-    <button type="submit">
-        Proceed To Payment
-    </button>
-
+    <form action="/process/{{ job_id }}" method="post">
+        <button type="submit">
+            Process Free CSV
+        </button>
     </form>
+
+    {% else %}
+
+    <form action="/job/{{ job_id }}/checkout" method="post">
+        <button type="submit">
+            Proceed To Payment
+        </button>
+    </form>
+
+    {% endif %}
 
 </body>
 </html>

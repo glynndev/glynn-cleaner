@@ -2,7 +2,7 @@ from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException, Depe
 from fastapi.responses import JSONResponse, StreamingResponse, FileResponse, HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 import tempfile
 import os
@@ -116,7 +116,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     strictness TEXT,
     estimated_cost REAL,
     status TEXT,
-    created_at TEXT
+    created_at TEXT,
+    input_file TEXT,
+    output_file TEXT,
+    completed_at TEXT,
+    expires_at TEXT
 )
 """)
 
@@ -130,6 +134,23 @@ try:
     conn.commit()
 except sqlite3.OperationalError:
     pass
+
+# ------------------------------------------------------------
+# DATABASE MIGRATION: Retention timestamps
+# ------------------------------------------------------------
+
+for column in ("completed_at", "expires_at"):
+    cursor.execute("PRAGMA table_info(jobs)")
+
+    existing_columns = {
+        row[1] for row in cursor.fetchall()
+    }
+
+    if column not in existing_columns:
+        cursor.execute(
+            f"ALTER TABLE jobs ADD COLUMN {column} TEXT"
+        )
+        conn.commit()
 
 try:
     cursor.execute("""
@@ -392,9 +413,11 @@ async def clean_csv_api(
             rows = len(df)
 
             FREE_LIMIT = 5000
-            billable_units = (rows + 999) // 1000
-            unit_price = 0.25
-            cost = billable_units * unit_price
+            UNIT_PRICE = 0.25
+
+            billable_rows = max(0, rows - FREE_LIMIT)
+            billable_units = (billable_rows + 999) // 1000
+            cost = round(billable_units * UNIT_PRICE, 2)
 
             if rows > FREE_LIMIT:
                 return JSONResponse(
@@ -719,11 +742,18 @@ async def quote_csv_api(
         reader = csv.reader(StringIO(text))
         rows = max(0, sum(1 for _ in reader) - 1)
 
-        billable_units = (rows + 999) // 1000
-        unit_price = 0.25
-        cost = billable_units * unit_price
+        FREE_LIMIT = 5000
+        UNIT_PRICE = 0.25
+
+        billable_rows = max(0, rows - FREE_LIMIT)
+        billable_units = (billable_rows + 999) // 1000
+        cost = round(billable_units * UNIT_PRICE, 2)
 
         job_id = str(uuid.uuid4())
+
+        # Record upload and expiry timestamps in UTC
+        created_at = datetime.now(timezone.utc)
+        expires_at = created_at + timedelta(hours=2)
 
         input_file = f"input/{job_id}.csv"
 
@@ -740,9 +770,10 @@ async def quote_csv_api(
             estimated_cost,
             status,
             created_at,
-            input_file
+            input_file,
+            expires_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             job_id,
             rows,
@@ -751,8 +782,9 @@ async def quote_csv_api(
             strictness,
             cost,
             "awaiting_payment",
-            datetime.utcnow().isoformat(),
-            input_file
+            created_at.isoformat(),
+            input_file,
+            expires_at.isoformat()
         ))
 
         conn.commit()
@@ -805,7 +837,8 @@ async def get_job(job_id: str):
     }  
 
 
-@app.post("/job/{job_id}/pay", tags=["Cleaning"])
+# Development-only payment shortcut disabled.
+# @app.post("/job/{job_id}/pay", tags=["Cleaning"])
 async def pay_for_job(job_id: str):
     cursor.execute("""
     UPDATE jobs
@@ -926,9 +959,9 @@ async def stripe_webhook(request: Request):
 @app.post("/job/{job_id}/process", tags=["Cleaning"])
 async def process_job(job_id: str):
     cursor.execute("""
-    SELECT status, input_file, mode, strictness
-    FROM jobs
-    WHERE job_id = ?
+        SELECT status, input_file, mode, strictness, rows, expires_at
+        FROM jobs
+        WHERE job_id = ?
     """, (job_id,))
 
     row = cursor.fetchone()
@@ -939,11 +972,81 @@ async def process_job(job_id: str):
             content={"error": "job_not_found"}
         )
 
-    if row[0] != "paid":
+    # ------------------------------------------------------------
+    # JOB PROCESSING ELIGIBILITY
+    # ------------------------------------------------------------
+
+    status = row[0]
+    rows = row[4]
+    expiry_value = row[5]
+
+    FREE_LIMIT = 5000
+
+    # Prevent duplicate or concurrent processing
+    if status in ("completed", "processing", "expired"):
         return JSONResponse(
             status_code=400,
-            content={"error": "job_not_paid"}
+            content={"error": "job_not_eligible"}
         )
+
+    # Check the upload expiry timestamp
+    if expiry_value:
+        expires_at = datetime.fromisoformat(expiry_value)
+
+        if expires_at.tzinfo is None:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_expiry_timestamp"}
+            )
+
+        if datetime.now(timezone.utc) >= expires_at:
+            return JSONResponse(
+                status_code=410,
+                content={"error": "job_expired"}
+            )
+
+    # Determine whether the job qualifies for free processing
+    is_free_job = rows is not None and 0 <= rows <= FREE_LIMIT
+
+    if is_free_job:
+        # Free jobs can proceed without payment
+        if status not in ("awaiting_payment", "paid"):
+            return JSONResponse(
+                status_code=400,
+                content={"error": "job_not_eligible"}
+            )
+
+    else:
+        # Chargeable jobs must have payment recorded
+        if status != "paid":
+            return JSONResponse(
+                status_code=402,
+                content={"error": "payment_required"}
+            )
+
+    # Reserve the job before processing begins
+    cursor.execute("""
+        UPDATE jobs
+        SET status = 'processing'
+        WHERE job_id = ?
+        AND status = ?
+        AND expires_at = ?
+        AND expires_at > ?
+    """, (
+        job_id,
+        status,
+        expiry_value,
+        datetime.now(timezone.utc).isoformat()
+    ))
+
+    if cursor.rowcount != 1:
+        conn.rollback()
+        return JSONResponse(
+            status_code=409,
+            content={"error": "job_no_longer_eligible"}
+        )
+
+    conn.commit()
 
     input_file = row[1]
     mode = row[2]
@@ -951,21 +1054,53 @@ async def process_job(job_id: str):
 
     output_file = f"output/{job_id}.csv"
 
-    clean_data(
-        input_path=input_file,
-        output_path=output_file,
-        mode=mode,
-        strictness=strictness
-    )
+    try:
+        clean_data(
+            input_path=input_file,
+            output_path=output_file,
+            mode=mode,
+            strictness=strictness
+        )
+
+    except Exception:
+        log_error(
+            f"Cleaning failed for job {job_id}"
+        )
+
+        cursor.execute("""
+            UPDATE jobs
+            SET status = ?
+            WHERE job_id = ?
+            AND status = ?
+        """, (
+            "failed",
+            job_id,
+            "processing"
+        ))
+
+        conn.commit()
+
+        return JSONResponse(
+            status_code=500,
+            content={"error": "processing_failed"}
+        )
+
+    # Record successful processing completion in UTC
+    completed_at = datetime.now(timezone.utc)
+    expires_at = completed_at + timedelta(hours=24)
 
     cursor.execute("""
-    UPDATE jobs
-    SET status = ?,
-        output_file = ?
-    WHERE job_id = ?
+        UPDATE jobs
+        SET status = ?,
+            output_file = ?,
+            completed_at = ?,
+            expires_at = ?
+        WHERE job_id = ?
     """, (
         "completed",
         output_file,
+        completed_at.isoformat(),
+        expires_at.isoformat(),
         job_id
     ))
 
@@ -1047,8 +1182,25 @@ async def payment_success(
 
 @app.post("/process/{job_id}")
 async def process_and_redirect(job_id: str):
+    """
+    Process a job and redirect only when processing succeeds.
+    """
 
-    await process_job(job_id)
+    result = await process_job(job_id)
+
+    # Preserve error responses instead of redirecting.
+    if isinstance(result, JSONResponse):
+        return result
+
+    # Confirm successful processing.
+    if (
+        not isinstance(result, dict)
+        or result.get("status") != "completed"
+    ):
+        return JSONResponse(
+            status_code=500,
+            content={"error": "unexpected_processing_result"}
+        )
 
     return RedirectResponse(
         url=f"/processing-complete?job_id={job_id}",
