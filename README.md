@@ -13,26 +13,27 @@ A fast, reliable, analyst‑friendly CSV cleaning tool with audit mode, strict/l
 ---
 
 ## 📚 Contents
-- [Overview](#overview)
-- [Quick Start](#quick-start)
+
+- [Overview](#-overview)
+- [Quick Start](#-quick-start)
 - [How It Works](#how-it-works)
 - [Supported Fields and Cleaning Logic](#supported-fields-and-cleaning-logic)
 - [How Identity and Deduplication Work](#-how-identity-and-deduplication-work)
-- [Audit Mode Explained](#-audit-mode-explained)
+- [Operating Modes and Validation](#operating-modes-and-validation)
 - [CLI Preview](#cli-preview)
-- [Features](#features)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Output Files](#output-files)
-- [Project Structure](#project-structure)
-- [Testing](#testing)
-- [Roadmap](#️-roadmap)
-- [Changelog](#changelog)
-- [Versioning Strategy](#versioning-strategy)
+- [Features](#-features)
+- [Installation](#-installation)
+- [Usage](#-usage)
+- [Output Files](#-output-files)
+- [Project Structure](#-project-structure)
+- [Testing](#-testing)
+- [Roadmap](#-roadmap)
+- [Changelog](#-changelog)
+- [Versioning Strategy](#-versioning-strategy)
 - [Frequently Asked Questions](#-frequently-asked-questions)
 - [Why This Tool Exists](#-why-this-tool-exists)
-- [Contributing](#contributing)
-- [License](#license)
+- [Contributing](#-contributing)
+- [License](#-license)
 
 
 ---
@@ -67,26 +68,88 @@ You can use any folder structure you prefer. The cleaner will preserve all colum
 ---
 
 ### 2. Run the cleaner in Simple Mode
-Simple Mode performs fast, automatic cleaning with minimal reporting.
 
-    glynn-cleaner --input input/sample.csv --output output/cleaned.csv --mode simple
+Simple Mode performs automatic cleaning and produces
+an operational dataset with minimal intervention.
 
-This generates:
-- `cleaned.csv` — your cleaned dataset
+```bash
+glynn-cleaner --input input/sample.csv --output output/cleaned.csv --mode simple
+```
+
+Depending on the validation settings, the cleaner generates:
+
+- `cleaned.csv` — cleaned dataset
+- `cleaned_summary.csv` — processing statistics
+- `cleaned_report.txt` — human-readable cleaning report
+- `cleaned_workbook.xlsx` — formatted Excel workbook
+
+When strict validation identifies invalid records, an additional
+`cleaned_quarantined.csv` file is generated for review.
+
+The Excel workbook contains:
+
+- **Cleaned Data** — records retained after cleaning
+- **Quarantined Rows** — records excluded by strict validation
+- **Summary** — processing statistics and quarantine counts
+
+For the recommended strict configuration, use:
+
+```bash
+glynn-cleaner --input input/sample.csv --output output/cleaned.csv --mode simple --strictness strict
+```
 
 ---
 
 ### 3. Run the cleaner in Audit Mode
-Audit mode provides detailed reporting, validation flags, suggested corrections, and audit-friendly outputs designed for investigation and review.
 
-Audit mode preserves all non-junk records and does not perform identity deduplication.
+Audit Mode provides detailed reporting, validation flags,
+suggested corrections, and audit-friendly outputs designed
+for investigation and review.
 
-    glynn-cleaner --input input/sample.csv --output output/cleaned.csv --mode audit
+Unlike Simple Mode, Audit Mode preserves all non-junk records
+in lenient validation and does not perform identity deduplication.
+
+```bash
+glynn-cleaner --input input/sample.csv --output output/cleaned.csv --mode audit
+```
 
 This generates:
-- `cleaned.csv` — cleaned dataset  
-- `cleaned_summary.csv` — summary of issues, changes, and validation results  
-- `cleaned_report.txt` — human‑readable audit report
+
+- `cleaned.csv` — cleaned dataset containing audit fields
+- `cleaned_summary.csv` — processing and validation statistics
+- `cleaned_report.txt` — human-readable cleaning report
+- `cleaned_workbook.xlsx` — formatted Excel workbook
+
+Audit Mode includes additional review fields such as:
+
+- `email_original` — original email value
+- `email_valid` — email validation result
+- `email_suggested_fix` — suggested correction where available
+- `date_of_birth_raw` — original date value
+- `date_of_birth_valid` — date validation result
+
+### Audit Mode with Strict Validation
+
+Strict validation excludes records that fail critical validation
+checks from the cleaned dataset and places them in quarantine
+outputs for review.
+
+```bash
+glynn-cleaner --input input/sample.csv --output output/cleaned.csv --mode audit --strictness strict
+```
+
+When records are quarantined, the cleaner also generates:
+
+- `cleaned_quarantined.csv` — records requiring review
+
+The Excel workbook contains:
+
+- **Cleaned Data** — records retained after validation
+- **Quarantined Rows** — records excluded by strict validation
+- **Summary** — processing statistics and quarantine counts
+
+Audit Mode preserves investigation detail and never performs
+identity deduplication.
 
 ---
 
@@ -108,13 +171,62 @@ You can combine strict mode with audit mode:
 ---
 
 ### 5. View your results
-Open the generated files in Excel, VS Code, or your preferred tool:
 
-- `cleaned.csv` — final cleaned data  
-- `cleaned_summary.csv` — audit log (audit mode only)  
-- `cleaned_report.txt` — detailed text report (audit mode only)
+Once cleaning is complete, open the generated files in Excel,
+VS Code, or your preferred data analysis tool.
 
-You now have a fully cleaned, analysis‑ready dataset.
+The following outputs are available:
+
+| File | Description |
+|------|-------------|
+| `cleaned.csv` | Final cleaned dataset containing retained records |
+| `cleaned_quarantined.csv` | Records excluded by strict validation, generated when quarantine records exist |
+| `cleaned_summary.csv` | Processing statistics, validation results, and quarantine counts |
+| `cleaned_report.txt` | Human-readable report summarising the cleaning process |
+| `cleaned_workbook.xlsx` | Formatted Excel workbook containing cleaned data, quarantined records, and summary statistics |
+
+### Excel Workbook
+
+The Excel workbook contains three worksheets:
+
+**Cleaned Data**
+- Records retained after cleaning and validation
+- Normalised dates and cleaned values
+- Ready for further analysis or processing
+
+**Quarantined Rows**
+- Records excluded from the cleaned dataset
+- Original invalid values preserved where applicable
+- Validation flags and quarantine reasons for review
+
+**Summary**
+- Total records processed
+- Invalid email and date counts
+- Duplicate removal statistics
+- Quarantine breakdown
+- Final cleaned record count
+
+### Workbook Formatting
+
+All three worksheets include:
+
+- Bold column headers
+- Frozen header rows
+- Automatically sized columns
+
+### Reviewing Quarantined Records
+
+Quarantined records are not silently discarded.
+
+Users can inspect the original values, identify validation issues,
+correct records where appropriate, and decide whether to
+reintroduce them into their source dataset.
+
+For most operational datasets, the recommended configuration is:
+
+```bash
+glynn-cleaner --input input/sample.csv --output output/cleaned.csv --mode simple --strictness strict
+```
 
 ---
 
@@ -193,9 +305,16 @@ No contextual information is discarded.
 
 ---
 
-## 🔎 Audit Mode Explained
+## Operating Modes and Validation
 
-## Validation Modes Explained
+glynn-cleaner combines two operating modes (Simple and Audit)
+with two validation strategies (Lenient and Strict).
+
+This provides four operating combinations, allowing users
+to choose between automatic cleaning, maximum data retention,
+strict validation, and detailed investigation.
+
+### Validation Modes Explained
 
 glynn-cleaner supports two validation strategies:
 
@@ -344,7 +463,7 @@ All unrecognised fields are preserved. If a record fails strict validation, it i
 
 ---
 
-## 🖥️ CLI Preview
+## CLI Preview
 
 <p align="center">
   <img src="https://via.placeholder.com/800x300.png?text=CLI+Preview+Goes+Here" alt="glynn-cleaner CLI preview" width="80%">
@@ -353,16 +472,48 @@ All unrecognised fields are preserved. If a record fails strict validation, it i
 ---
 
 ## 🚀 Features
-- Removes blank rows and junk rows  
-- Normalises column names  
-- Cleans, validates, and suggests corrections for common email issues  
-- Detects and standardises date formats  
-- Provides Excel‑safe date suggestions  
-- Capitalises names for professional polish  
-- Generates a summary CSV of all changes  
-- Supports simple and audit modes  
-- Supports strict and lenient validation  
-- Fully CLI‑driven for repeatable workflows  
+
+### Data Cleaning
+- Removes blank and junk rows
+- Normalises column names and trims whitespace
+- Capitalises names consistently
+- Parses and standardises dates of birth
+- Supports UK date formats
+- Validates email addresses
+- Detects common email provider typos
+- Detects disposable email domains
+- Provides suggested email corrections
+
+### Validation and Identity
+- Simple and Audit operating modes
+- Strict and Lenient validation
+- Four documented operating combinations
+- Validation-aware identity deduplication
+- Conservative identity matching using email and date of birth
+- Deterministic note merging and duplicate note removal
+- Quarantine workflow for invalid records
+
+### Reporting and Excel Output
+- Cleaned CSV output
+- Quarantined records CSV
+- Summary CSV with processing statistics
+- Human-readable cleaning report
+- Excel workbook containing:
+  - Cleaned Data
+  - Quarantined Rows
+  - Summary
+- Bold worksheet headers
+- Frozen header rows
+- Automatically sized columns
+- Original values preserved for quarantine review
+
+### Reliability and Automation
+- Command-line interface
+- Automated pytest regression suite
+- Validation behaviour matrix tests
+- End-to-end workflow tests
+- GitHub Actions continuous integration
+- Isolated disposable-domain testing  
 
 ---
 
@@ -370,59 +521,175 @@ All unrecognised fields are preserved. If a record fails strict validation, it i
 
 Once published to PyPI/TestPyPI:
 
-    pip install glynn-cleaner
+```bash
+pip install glynn-cleaner
+```
 
-For local development:
+For local development, install the project in editable mode:
 
-    python -m glynn_cleaner --help
+```bash
+python -m pip install -e .
+```
+
+Verify the installation:
+
+```bash
+glynn-cleaner --help
+```
+
+Alternatively, run the cleaner directly as a Python module:
+
+```bash
+python -m glynn_cleaner.cleaner --help
+```
 
 ---
 
 ## 🧩 Requirements
-- Python 3.10+  
-- pip  
-- pandas  
-- python-dateutil  
-- UTF‑8 CSV files  
 
-Install dependencies locally:
+- Python 3.10+
+- pip
+- UTF-8 encoded CSV input files
 
-    pip install -r requirements.txt
+Project dependencies are declared in `pyproject.toml` and
+installed automatically when installing the package.
+
+Key dependencies include:
+
+- `pandas` — CSV processing and data manipulation
+- `openpyxl` — Excel workbook generation and formatting
+- `colorama` — terminal colour support
+- `requests` — HTTP requests
+
+### Install for Local Development
+
+Install the project and its development dependencies:
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+This installs the package in editable mode together with
+the dependencies needed to run its automated tests.
 
 ---
 
 ## 🛠 Usage
 
-Simple Mode:
+glynn-cleaner provides a command-line interface supporting
+Simple and Audit modes with Lenient or Strict validation.
 
-    python -m glynn_cleaner input.csv output.csv --mode simple
+### Simple Mode
 
-Audit Mode:
+```bash
+python -m glynn_cleaner.cleaner --input input.csv --output output.csv --mode simple
+```
 
-    python -m glynn_cleaner input.csv output.csv --mode audit
+### Audit Mode
 
-Strict Validation:
+```bash
+python -m glynn_cleaner.cleaner --input input.csv --output output.csv --mode audit
+```
 
-    python -m glynn_cleaner input.csv output.csv --strict
+### Strict Validation
 
-Combined:
+```bash
+python -m glynn_cleaner.cleaner --input input.csv --output output.csv --mode simple --strictness strict
+```
 
-    python -m glynn_cleaner input.csv output.csv --mode audit --strict
+### Audit Mode with Strict Validation
+
+```bash
+python -m glynn_cleaner.cleaner --input input.csv --output output.csv --mode audit --strictness strict
+```
+
+### Additional Options
+
+| Option | Description |
+|--------|-------------|
+| `--input`, `-i` | Input CSV file |
+| `--output`, `-o` | Output CSV file |
+| `--mode`, `-m` | Select `simple` or `audit` |
+| `--strictness`, `-s` | Select `lenient` or `strict` |
+| `--dry-run` | Run without writing normal output files |
+| `--summary-only` | Generate reporting outputs without cleaned data |
+| `--verbose` | Enable detailed logging |
+| `--quiet` | Reduce console output |
+| `--version` | Display the installed version |
+
+### Help
+
+Display all available options:
+
+```bash
+python -m glynn_cleaner.cleaner --help
+```
 
 ---
 
-## Output Files
+## 📄 Output Files
 
-Depending on the selected mode and validation options, glynn-cleaner may generate:
+glynn-cleaner generates several output files to support
+data cleaning, validation, reporting, and review.
 
-- Cleaned CSV
-- Quarantined CSV
-- Summary CSV
-- Audit report (audit mode)
-- Formatted Excel workbook containing:
-  - Cleaned Data
-  - Quarantined Rows
-  - Summary
+### Generated Files
+
+| File | Description |
+|------|-------------|
+| `cleaned.csv` | Final dataset containing records retained after cleaning |
+| `cleaned_quarantined.csv` | Records excluded by strict validation, generated when quarantined records exist |
+| `cleaned_summary.csv` | Processing statistics, validation counts, and quarantine breakdown |
+| `cleaned_report.txt` | Human-readable report describing the cleaning results |
+| `cleaned_workbook.xlsx` | Formatted Excel workbook containing cleaned data, quarantined records, and summary statistics |
+
+Output filenames are derived from the specified output CSV filename.
+
+For example:
+
+```bash
+glynn-cleaner --input input/sample.csv --output output/cleaned.csv --mode simple --strictness strict
+```
+
+### Excel Workbook Structure
+
+The generated Excel workbook contains three worksheets:
+
+1. **Cleaned Data**
+   - Records retained after cleaning and validation
+   - Normalised values and dates
+
+2. **Quarantined Rows**
+   - Records excluded by strict validation
+   - Original invalid values preserved where applicable
+   - Validation flags and quarantine reasons
+
+3. **Summary**
+   - Input and output information
+   - Operating mode and strictness
+   - Rows loaded and removed
+   - Duplicate removal statistics
+   - Quarantine breakdown
+   - Final cleaned row count
+
+### Workbook Formatting
+
+All worksheets include:
+
+- Bold column headers
+- Frozen header rows
+- Automatically sized columns
+
+### Output Behaviour
+
+- **Simple Mode** produces operational cleaned data.
+- **Audit Mode** retains additional validation and investigation fields.
+- **Lenient validation** prioritises record retention.
+- **Strict validation** excludes invalid records from cleaned data and places them in quarantine outputs.
+- **Summary-only mode** produces reporting outputs without generating the cleaned dataset or Excel workbook.
+- **Dry-run mode** allows the cleaning process to be evaluated without writing normal output files.
+
+Quarantined records remain available for investigation,
+correction, and possible reinstatement.
 
 ---
 
@@ -445,18 +712,109 @@ Depending on the selected mode and validation options, glynn-cleaner may generat
 
 ## 🧪 Testing
 
-    pytest
+glynn-cleaner includes an automated pytest suite covering
+validation, data cleaning, reporting, and end-to-end workflows.
+
+### Test Coverage
+
+The test suite includes:
+
+- Validation behaviour across all four operating combinations
+- Email validation and disposable-domain detection
+- Date parsing and validation
+- Identity-based deduplication
+- Duplicate note merging and preservation
+- Audit Mode behaviour
+- Strict and Lenient filtering
+- Quarantine generation and reporting
+- Excel workbook creation and formatting
+- Summary and report consistency
+- End-to-end cleaning workflows
+
+### Running Tests
+
+Run the complete test suite:
+
+```bash
+python -m pytest
+```
+
+Run an individual test file:
+
+```bash
+python -m pytest tests/test_validation_behaviour_matrix.py -v
+```
+
+Identify slow tests:
+
+```bash
+python -m pytest --durations=10
+```
+
+### Continuous Integration
+
+The project uses GitHub Actions to run automated tests
+when changes are pushed to the repository.
+
+### Current Test Status
+
+- 68 automated tests passing
+- GitHub Actions passing
+- Validation behaviour matrix fully covered
+- End-to-end workflow testing implemented
+
+Test counts may increase as new functionality is introduced.
 
 ---
 
 ## 🗺️ Roadmap
-- Additional date formats  
-- Improved email validation  
-- Config file support  
-- Excel input support  
-- Plugin system  
-- GUI prototype  
-- Web-based version  
+
+The roadmap outlines completed functionality, upcoming development
+priorities, and longer-term plans for glynn-cleaner.
+
+### ✅ Completed
+
+- [x] Simple and Audit operating modes
+- [x] Strict and Lenient validation
+- [x] Validation behaviour matrix
+- [x] Email validation and provider typo detection
+- [x] Disposable email domain detection
+- [x] UK date parsing and normalisation
+- [x] Validation-aware identity deduplication
+- [x] Duplicate note preservation and merging
+- [x] Quarantine workflow for invalid records
+- [x] Summary CSV and human-readable reporting
+- [x] Formatted Excel workbook output
+- [x] Automated validation and integration tests
+- [x] End-to-end workflow testing
+- [x] GitHub Actions test automation
+- [x] Disposable-domain test isolation
+- [x] Workbook generation optimisation
+
+### 🔧 Next Priorities
+
+- [ ] Release-readiness review
+- [ ] CLI usability and help-text improvements
+- [ ] Improved error handling and diagnostics
+- [ ] Documentation and example verification
+- [ ] Clean-environment installation testing
+- [ ] Performance benchmarking
+
+### 📋 Planned Features
+
+- [ ] Configuration file support
+- [ ] Custom validation rules
+- [ ] Custom disposable-domain lists
+- [ ] Additional date formats
+- [ ] Excel input support
+- [ ] Worksheet selection for Excel input
+
+### 🔮 Future Development
+
+- [ ] GUI prototype
+- [ ] Plugin architecture
+- [ ] Web-based interface
+- [ ] Additional input and output formats  
 
 ---
 
@@ -468,15 +826,47 @@ Most analysts and small businesses spend too much time fixing messy CSV files. T
 ## 📝 Changelog
 
 ### Unreleased
-- Initial public release preparation  
-- README improvements  
-- Added Quick Start, CLI Preview, Roadmap  
-- Repository structure standardised  
-- Audit Mode now preserves all non-junk records and skips identity deduplication
+
+#### Features and Improvements
+
+- Added formatted Excel workbook output with three worksheets:
+  - Cleaned Data
+  - Quarantined Rows
+  - Summary
+- Added quarantine reporting for records failing strict validation
+- Improved preservation of original invalid values
+- Added bold headers, frozen rows, and automatic column sizing
+- Improved common email provider typo detection
 - Added validation-aware identity deduplication
-- Email suggestion handling improved for common provider typos
-- Added additional automated tests for deduplication behaviour
-- Added generated edge-case test data for regression testing
+- Improved deterministic note merging and duplicate note removal
+- Clarified Simple, Audit, Strict, and Lenient operating behaviours
+
+#### Testing and Reliability
+
+- Expanded automated regression coverage to 68 tests
+- Added 28 validation behaviour matrix tests
+- Added duplicate identity and note-merging tests
+- Added workbook output validation tests
+- Added summary and report consistency tests
+- Added end-to-end workflow testing
+- Isolated disposable-domain caches during testing
+- Added controlled disposable-domain data for cleaning tests
+- Verified automated testing through GitHub Actions
+
+#### Performance and Maintenance
+
+- Removed redundant Excel workbook generation
+- Improved test isolation and reliability
+- Investigated test execution performance
+- Removed tracked Python cache files from the repository
+
+#### Documentation
+
+- Updated README to reflect quarantine and workbook functionality
+- Added the validation behaviour matrix
+- Expanded testing documentation
+- Updated feature descriptions and roadmap
+- Improved Quick Start and output-file documentation
 
 ### v1.3.0
 - First stable public release
@@ -614,7 +1004,8 @@ Dates that cannot be parsed reliably are treated as invalid.
 
 In lenient mode, records with invalid dates are retained and flagged.
 
-In strict mode, records with invalid dates are removed.
+In strict mode, records with invalid dates are excluded from the
+cleaned dataset and placed in quarantine outputs for review.
 
 ---
 
