@@ -480,32 +480,12 @@ def clean_data(input_path: str, output_path: str, mode: str = "simple",
                 f"{quarantine_path}"
             )
 
+        # Define workbook path.
+        # The workbook is generated after the summary is built.
         workbook_path = output_path.replace(
             ".csv",
             "_workbook.xlsx"
         )
-
-        with ExcelWriter(
-            workbook_path,
-            engine="openpyxl"
-        ) as writer:
-
-            df.to_excel(
-                writer,
-                sheet_name="Cleaned Data",
-                index=False
-            )
-
-            quarantine_df.to_excel(
-                writer,
-                sheet_name="Quarantined Rows",
-                index=False
-            )
-
-        log_info(
-            f"Workbook written: {workbook_path}"
-        )
-
 
     else:
         log_info("Skipping cleaned CSV (summary-only mode).")
