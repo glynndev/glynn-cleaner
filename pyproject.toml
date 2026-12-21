@@ -19,7 +19,8 @@ dependencies = [
     "python-multipart",
     "jinja2>=3.1",
     "openpyxl>=3.1",
-    "stripe"
+    "stripe",
+    "filelock>=4.7"
 ]
 
 [project.optional-dependencies]
@@ -29,6 +30,7 @@ dev = [
 
 [project.scripts]
 glynn-cleaner = "glynn_cleaner.cleaner:clean_data_cli"
+glynn-cleaner-cleanup = "glynn_cleaner.cleanup_worker:cleanup_worker_cli"
 
 [tool.setuptools.packages.find]
 include = ["glynn_cleaner*"]

@@ -1,7 +1,10 @@
 import sqlite3
 import os
 import pytest
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
+from filelock import Timeout
 
 from glynn_cleaner.helpers.file_cleanup import find_expired_jobs
 from glynn_cleaner.helpers.file_cleanup import get_job_files
@@ -9,6 +12,15 @@ from glynn_cleaner.helpers.file_cleanup import cleanup_expired_jobs
 from glynn_cleaner.helpers.file_cleanup import _delete_job_files
 from glynn_cleaner.helpers.file_cleanup import reserve_job_for_cleanup
 from glynn_cleaner.helpers.file_cleanup import find_stale_cleanup_jobs
+from glynn_cleaner.helpers.file_cleanup import complete_job_cleanup
+from glynn_cleaner.helpers.file_cleanup import verify_cleanup_token
+from glynn_cleaner.helpers.file_cleanup import execute_locked_expired_job_cleanup
+from glynn_cleaner.helpers.file_cleanup import reclaim_stale_cleanup_job
+from glynn_cleaner.helpers.file_cleanup import cleanup_worker_lock
+from glynn_cleaner.cleanup_worker import cleanup_worker_cli
+from glynn_cleaner.cleanup_worker import log_cleanup_dry_run
+from glynn_cleaner.helpers.file_cleanup import recover_stale_cleanup_job
+from pathlib import Path
 
 
 def test_find_expired_jobs(tmp_path):
@@ -420,7 +432,8 @@ def test_reserve_job_for_cleanup(tmp_path):
                 job_id TEXT PRIMARY KEY,
                 status TEXT,
                 expires_at TEXT,
-                cleanup_started_at TEXT
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
             )
         """)
 
@@ -438,29 +451,57 @@ def test_reserve_job_for_cleanup(tmp_path):
 
         conn.commit()
 
-        assert reserve_job_for_cleanup(
+        token_unpaid = reserve_job_for_cleanup(
             conn, "expired_unpaid", now.isoformat()
         )
 
-        assert reserve_job_for_cleanup(
+        token_completed = reserve_job_for_cleanup(
             conn, "expired_completed", now.isoformat()
         )
 
-        assert reserve_job_for_cleanup(
+        token_failed = reserve_job_for_cleanup(
             conn, "expired_failed", now.isoformat()
         )
 
-        assert not reserve_job_for_cleanup(
+        assert isinstance(token_unpaid, str)
+        assert isinstance(token_completed, str)
+        assert isinstance(token_failed, str)
+
+        assert len({
+            token_unpaid,
+            token_completed,
+            token_failed,
+        }) == 3
+
+        assert reserve_job_for_cleanup(
             conn, "active_unpaid", now.isoformat()
-        )
+        ) is None
 
-        assert not reserve_job_for_cleanup(
+        assert reserve_job_for_cleanup(
             conn, "paid_job", now.isoformat()
+        ) is None
+
+        assert reserve_job_for_cleanup(
+            conn, "processing_job", now.isoformat()
+        ) is None
+
+        assert reserve_job_for_cleanup(
+            conn, "expired_unpaid", now.isoformat()
+        ) is None
+
+        stored_tokens = dict(
+            conn.execute(
+                "SELECT job_id, cleanup_token FROM jobs"
+            )
         )
 
-        assert not reserve_job_for_cleanup(
-            conn, "processing_job", now.isoformat()
-        )
+        assert stored_tokens["expired_unpaid"] == token_unpaid
+        assert stored_tokens["expired_completed"] == token_completed
+        assert stored_tokens["expired_failed"] == token_failed
+
+        assert stored_tokens["active_unpaid"] is None
+        assert stored_tokens["paid_job"] is None
+        assert stored_tokens["processing_job"] is None
 
         # A job must not be reserved twice.
         assert not reserve_job_for_cleanup(
@@ -552,3 +593,1100 @@ def test_find_stale_cleanup_jobs(tmp_path):
         ).fetchone()[0]
 
     assert count == 5
+
+
+def test_complete_job_cleanup_requires_matching_token(tmp_path):
+    """
+    Only the current reservation token can finalise cleanup.
+    """
+
+    db_path = tmp_path / "completion_test.db"
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO jobs (
+                job_id,
+                status,
+                cleanup_started_at,
+                cleanup_token
+            )
+            VALUES (?, ?, ?, ?)
+        """, (
+            "test_job",
+            "cleaning_up",
+            datetime.now(timezone.utc).isoformat(),
+            "current_token",
+        ))
+
+        conn.commit()
+
+        # Incorrect token must not complete cleanup.
+        assert not complete_job_cleanup(
+            conn,
+            "test_job",
+            "incorrect_token",
+        )
+
+        status = conn.execute(
+            "SELECT status FROM jobs WHERE job_id = ?",
+            ("test_job",),
+        ).fetchone()[0]
+
+        assert status == "cleaning_up"
+
+        # Correct token should complete cleanup.
+        assert complete_job_cleanup(
+            conn,
+            "test_job",
+            "current_token",
+        )
+
+        conn.commit()
+
+        row = conn.execute("""
+            SELECT status, cleanup_started_at, cleanup_token
+            FROM jobs
+            WHERE job_id = ?
+        """, ("test_job",)).fetchone()
+
+        assert row == ("expired", None, None)
+
+        # Repeated completion must be rejected.
+        assert not complete_job_cleanup(
+            conn,
+            "test_job",
+            "current_token",
+        )
+
+
+def test_verify_cleanup_token(tmp_path):
+    """
+    Only the current cleanup reservation token
+    should be recognised as valid.
+    """
+
+    db_path = tmp_path / "token_verification_test.db"
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO jobs (
+                job_id,
+                status,
+                cleanup_token
+            )
+            VALUES (?, ?, ?)
+        """, (
+            "test_job",
+            "cleaning_up",
+            "current_token",
+        ))
+
+        conn.commit()
+
+        assert verify_cleanup_token(
+            conn,
+            "test_job",
+            "current_token",
+        )
+
+        assert not verify_cleanup_token(
+            conn,
+            "test_job",
+            "incorrect_token",
+        )
+
+        assert not verify_cleanup_token(
+            conn,
+            "missing_job",
+            "current_token",
+        )
+
+        # Simulate a completed cleanup.
+        conn.execute("""
+            UPDATE jobs
+            SET status = 'expired',
+                cleanup_token = NULL
+            WHERE job_id = ?
+        """, ("test_job",))
+
+        conn.commit()
+
+        assert not verify_cleanup_token(
+            conn,
+            "test_job",
+            "current_token",
+        )
+
+
+def test_execute_expired_job_cleanup(tmp_path):
+    """
+    Verify that an expired job's files are deleted
+    and its database status becomes expired.
+    """
+
+    db_path = tmp_path / "integrated_cleanup_test.db"
+
+    input_dir = tmp_path / "input"
+    output_dir = tmp_path / "output"
+
+    input_dir.mkdir()
+    output_dir.mkdir()
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    input_file = input_dir / f"{job_id}.csv"
+    output_file = output_dir / f"{job_id}.csv"
+    unrelated_file = output_dir / "important_data.csv"
+
+    input_file.write_text("test input", encoding="utf-8")
+    output_file.write_text("test output", encoding="utf-8")
+    unrelated_file.write_text("preserve me", encoding="utf-8")
+
+    expired_at = (
+        datetime.now(timezone.utc) - timedelta(hours=1)
+    ).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                expires_at TEXT,
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO jobs (job_id, status, expires_at)
+            VALUES (?, ?, ?)
+        """, (
+            job_id,
+            "completed",
+            expired_at,
+        ))
+
+        conn.commit()
+
+    result = execute_locked_expired_job_cleanup(
+        job_id=job_id,
+        db_path=str(db_path),
+        project_root=str(tmp_path),
+    )
+
+    assert result["status"] == "expired"
+    assert result["deleted_count"] == 2
+
+    assert not input_file.exists()
+    assert not output_file.exists()
+    assert unrelated_file.exists()
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("""
+            SELECT status, cleanup_started_at, cleanup_token
+            FROM jobs
+            WHERE job_id = ?
+        """, (job_id,)).fetchone()
+
+    assert row == ("expired", None, None)
+
+
+def test_execute_cleanup_rejects_ineligible_jobs(tmp_path):
+    """
+    Unexpired, paid and processing jobs must not
+    have their files deleted.
+    """
+
+    db_path = tmp_path / "ineligible_cleanup_test.db"
+
+    input_dir = tmp_path / "input"
+    output_dir = tmp_path / "output"
+
+    input_dir.mkdir()
+    output_dir.mkdir()
+
+    now = datetime.now(timezone.utc)
+    expired = (now - timedelta(hours=1)).isoformat()
+    future = (now + timedelta(hours=1)).isoformat()
+
+    jobs = [
+        (
+            "123e4567-e89b-42d3-a456-426614174001",
+            "awaiting_payment",
+            future,
+        ),
+        (
+            "123e4567-e89b-42d3-a456-426614174002",
+            "paid",
+            expired,
+        ),
+        (
+            "123e4567-e89b-42d3-a456-426614174003",
+            "processing",
+            expired,
+        ),
+    ]
+
+    test_files = []
+
+    for job_id, status, expiry in jobs:
+        input_file = input_dir / f"{job_id}.csv"
+        output_file = output_dir / f"{job_id}.csv"
+
+        input_file.write_text("test input", encoding="utf-8")
+        output_file.write_text("test output", encoding="utf-8")
+
+        test_files.extend([input_file, output_file])
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                expires_at TEXT,
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.executemany("""
+            INSERT INTO jobs (job_id, status, expires_at)
+            VALUES (?, ?, ?)
+        """, jobs)
+
+        conn.commit()
+
+    for job_id, status, expiry in jobs:
+        result = execute_locked_expired_job_cleanup(
+            job_id=job_id,
+            db_path=str(db_path),
+            project_root=str(tmp_path),
+        )
+
+        assert result["status"] == "not_eligible"
+
+    with sqlite3.connect(db_path) as conn:
+        statuses = dict(
+            conn.execute("SELECT job_id, status FROM jobs")
+        )
+
+    assert statuses == {
+        jobs[0][0]: "awaiting_payment",
+        jobs[1][0]: "paid",
+        jobs[2][0]: "processing",
+    }
+
+    # All ineligible job files must remain untouched.
+    for path in test_files:
+        assert path.exists()
+
+
+def test_execute_cleanup_handles_partial_deletion_failure(
+    tmp_path,
+    monkeypatch,
+):
+    """
+    A deletion failure must prevent the job
+    from being marked as expired.
+    """
+
+    db_path = tmp_path / "partial_failure_test.db"
+
+    input_dir = tmp_path / "input"
+    output_dir = tmp_path / "output"
+
+    input_dir.mkdir()
+    output_dir.mkdir()
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    input_file = input_dir / f"{job_id}.csv"
+    output_file = output_dir / f"{job_id}.csv"
+
+    input_file.write_text("test input", encoding="utf-8")
+    output_file.write_text("test output", encoding="utf-8")
+
+    expired_at = (
+        datetime.now(timezone.utc) - timedelta(hours=1)
+    ).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                expires_at TEXT,
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO jobs (job_id, status, expires_at)
+            VALUES (?, ?, ?)
+        """, (
+            job_id,
+            "completed",
+            expired_at,
+        ))
+
+        conn.commit()
+
+    original_unlink = Path.unlink
+
+    def failing_unlink(self, *args, **kwargs):
+        if self == output_file:
+            raise PermissionError("Simulated deletion failure")
+
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    result = execute_locked_expired_job_cleanup(
+        job_id=job_id,
+        db_path=str(db_path),
+        project_root=str(tmp_path),
+    )
+
+    assert result["status"] == "cleanup_failed"
+    assert result["deleted_count"] == 1
+    assert len(result["errors"]) == 1
+
+    assert not input_file.exists()
+    assert output_file.exists()
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("""
+            SELECT status, cleanup_started_at, cleanup_token
+            FROM jobs
+            WHERE job_id = ?
+        """, (job_id,)).fetchone()
+
+    assert row[0] == "cleaning_up"
+    assert row[1] is not None
+    assert row[2] is not None
+
+
+def test_reclaim_stale_cleanup_job(tmp_path):
+    """
+    Only stale cleanup reservations may be reclaimed.
+    """
+
+    db_path = tmp_path / "stale_reclaim_test.db"
+
+    now = datetime.now(timezone.utc)
+    stale_time = (now - timedelta(minutes=30)).isoformat()
+    recent_time = (now - timedelta(minutes=5)).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.executemany("""
+            INSERT INTO jobs (
+                job_id,
+                status,
+                cleanup_started_at,
+                cleanup_token
+            )
+            VALUES (?, ?, ?, ?)
+        """, [
+            ("stale_job", "cleaning_up", stale_time, "old_token"),
+            ("recent_job", "cleaning_up", recent_time, "recent_token"),
+            ("completed_job", "completed", stale_time, None),
+        ])
+
+        conn.commit()
+
+        new_token = reclaim_stale_cleanup_job(
+            conn,
+            "stale_job",
+            now.isoformat(),
+        )
+
+        assert isinstance(new_token, str)
+        assert new_token != "old_token"
+
+        assert reclaim_stale_cleanup_job(
+            conn,
+            "recent_job",
+            now.isoformat(),
+        ) is None
+
+        assert reclaim_stale_cleanup_job(
+            conn,
+            "completed_job",
+            now.isoformat(),
+        ) is None
+
+        conn.commit()
+
+        rows = {
+            row[0]: (row[1], row[2], row[3])
+            for row in conn.execute("""
+                SELECT job_id, status, cleanup_started_at, cleanup_token
+                FROM jobs
+            """)
+        }
+
+    assert rows["stale_job"] == (
+        "cleaning_up",
+        now.isoformat(),
+        new_token,
+    )
+
+    assert rows["recent_job"] == (
+        "cleaning_up",
+        recent_time,
+        "recent_token",
+    )
+
+    assert rows["completed_job"] == (
+        "completed",
+        stale_time,
+        None,
+    )
+
+
+def test_cleanup_worker_lock_prevents_overlap(tmp_path):
+    """
+    Only one cleanup worker may hold the lock at a time.
+    """
+
+    project_root = str(tmp_path)
+
+    # First worker acquires the lock.
+    with cleanup_worker_lock(project_root):
+
+        # Second worker must be rejected.
+        try:
+            with cleanup_worker_lock(project_root):
+                assert False, "Overlapping cleanup was allowed"
+
+        except Timeout:
+            pass
+
+    # After release, another worker can acquire the lock.
+    with cleanup_worker_lock(project_root):
+        pass
+
+
+def test_cleanup_worker_lock_across_processes(tmp_path):
+    """
+    A second Python process must not acquire
+    a cleanup lock already held by this process.
+    """
+
+    project_root = str(tmp_path)
+
+    child_code = """
+import sys
+from filelock import Timeout
+from glynn_cleaner.helpers.file_cleanup import cleanup_worker_lock
+
+try:
+    with cleanup_worker_lock(sys.argv[1]):
+        print("LOCK_ACQUIRED")
+except Timeout:
+    print("LOCK_BLOCKED")
+"""
+
+    # Parent process acquires the lock first.
+    with cleanup_worker_lock(project_root):
+
+        # Independent Python process attempts the same lock.
+        result = subprocess.run(
+            [sys.executable, "-c", child_code, project_root],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "LOCK_BLOCKED"
+
+    # Once released, a new process should acquire the lock.
+    result = subprocess.run(
+        [sys.executable, "-c", child_code, project_root],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "LOCK_ACQUIRED"
+
+
+def test_locked_cleanup_rejects_overlapping_worker(tmp_path):
+    """
+    A locked cleanup must refuse to run when
+    another worker already holds the lock.
+    """
+
+    project_root = str(tmp_path)
+    db_path = str(tmp_path / "unused_test.db")
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    # Simulate an existing cleanup worker.
+    with cleanup_worker_lock(project_root):
+
+        result = execute_locked_expired_job_cleanup(
+            job_id=job_id,
+            db_path=db_path,
+            project_root=project_root,
+        )
+
+        assert result == {
+            "job_id": job_id,
+            "status": "worker_busy",
+        }
+
+    # No database should have been created.
+    assert not Path(db_path).exists()
+
+
+def test_cleanup_worker_cli_dry_run(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    """
+    The cleanup worker CLI must remain read-only.
+    """
+
+    db_path = tmp_path / "worker_test.db"
+
+    input_dir = tmp_path / "input"
+    output_dir = tmp_path / "output"
+
+    input_dir.mkdir()
+    output_dir.mkdir()
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    input_file = input_dir / f"{job_id}.csv"
+    output_file = output_dir / f"{job_id}.csv"
+
+    input_file.write_text("test input", encoding="utf-8")
+    output_file.write_text("test output", encoding="utf-8")
+
+    expired_at = (
+        datetime.now(timezone.utc) - timedelta(hours=1)
+    ).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                input_file TEXT,
+                output_file TEXT,
+                expires_at TEXT
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO jobs (job_id, status, expires_at)
+            VALUES (?, ?, ?)
+        """, (
+            job_id,
+            "completed",
+            expired_at,
+        ))
+
+        conn.commit()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "glynn-cleaner-cleanup",
+            "--db-path",
+            str(db_path),
+            "--project-root",
+            str(tmp_path),
+        ],
+    )
+
+    cleanup_worker_cli()
+
+    output = capsys.readouterr().out
+
+    assert "Dry run: 1 expired jobs found." in output
+    assert job_id in output
+    assert "Files: 2" in output
+
+    # Dry-run must not delete files.
+    assert input_file.exists()
+    assert output_file.exists()
+
+    # Dry-run must not modify database status.
+    with sqlite3.connect(db_path) as conn:
+        status = conn.execute(
+            "SELECT status FROM jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()[0]
+
+    assert status == "completed"
+
+        # Verify that the CLI created a dry-run log.
+    log_path = tmp_path / "cleanup_dry_run.log"
+
+    assert log_path.exists()
+
+    log_content = log_path.read_text(encoding="utf-8")
+
+    assert "dry_run=True" in log_content
+    assert "expired_jobs=1" in log_content
+    assert "files=2" in log_content
+
+
+def test_log_cleanup_dry_run(tmp_path):
+    """
+    Verify that dry-run summaries are appended
+    without recording customer job identifiers.
+    """
+
+    log_path = tmp_path / "cleanup_dry_run.log"
+
+    log_cleanup_dry_run(
+        project_root=str(tmp_path),
+        job_count=3,
+        file_count=6,
+    )
+
+    assert log_path.exists()
+
+    content = log_path.read_text(encoding="utf-8")
+
+    assert "dry_run=True" in content
+    assert "expired_jobs=3" in content
+    assert "files=6" in content
+
+    # A second run must append rather than overwrite.
+    log_cleanup_dry_run(
+        project_root=str(tmp_path),
+        job_count=1,
+        file_count=2,
+    )
+
+    lines = log_path.read_text(
+        encoding="utf-8"
+    ).splitlines()
+
+    assert len(lines) == 2
+    assert "expired_jobs=3" in lines[0]
+    assert "expired_jobs=1" in lines[1]
+
+
+def test_cleanup_interruption_preserves_reservation(
+    tmp_path,
+    monkeypatch,
+):
+    """
+    An interrupted cleanup must not mark a job expired.
+    """
+
+    db_path = tmp_path / "interrupted_cleanup_test.db"
+
+    input_dir = tmp_path / "input"
+    output_dir = tmp_path / "output"
+
+    input_dir.mkdir()
+    output_dir.mkdir()
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    input_file = input_dir / f"{job_id}.csv"
+    output_file = output_dir / f"{job_id}.csv"
+
+    input_file.write_text("test input", encoding="utf-8")
+    output_file.write_text("test output", encoding="utf-8")
+
+    expired_at = (
+        datetime.now(timezone.utc) - timedelta(hours=1)
+    ).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                expires_at TEXT,
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO jobs (job_id, status, expires_at)
+            VALUES (?, ?, ?)
+        """, (
+            job_id,
+            "completed",
+            expired_at,
+        ))
+
+        conn.commit()
+
+    original_unlink = Path.unlink
+
+    def interrupted_unlink(self, *args, **kwargs):
+        if self == output_file:
+            raise KeyboardInterrupt(
+                "Simulated worker interruption"
+            )
+
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        Path,
+        "unlink",
+        interrupted_unlink,
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        execute_locked_expired_job_cleanup(
+            job_id=job_id,
+            db_path=str(db_path),
+            project_root=str(tmp_path),
+        )
+
+    # First file was deleted before interruption.
+    assert not input_file.exists()
+
+    # Second file remains.
+    assert output_file.exists()
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("""
+            SELECT status, cleanup_started_at, cleanup_token
+            FROM jobs
+            WHERE job_id = ?
+        """, (job_id,)).fetchone()
+
+    assert row[0] == "cleaning_up"
+    assert row[1] is not None
+    assert row[2] is not None
+
+
+def test_recover_stale_cleanup_job(tmp_path):
+    """
+    Recover an interrupted cleanup by deleting
+    remaining files and completing the job.
+    """
+
+    db_path = tmp_path / "recovery_test.db"
+
+    input_dir = tmp_path / "input"
+    output_dir = tmp_path / "output"
+
+    input_dir.mkdir()
+    output_dir.mkdir()
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    # Simulate an input file already deleted.
+    output_file = output_dir / f"{job_id}.csv"
+    output_file.write_text("remaining output", encoding="utf-8")
+
+    now = datetime.now(timezone.utc)
+    expired_at = (now - timedelta(hours=2)).isoformat()
+    stale_started = (now - timedelta(minutes=30)).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                expires_at TEXT,
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO jobs (
+                job_id,
+                status,
+                expires_at,
+                cleanup_started_at,
+                cleanup_token
+            )
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            job_id,
+            "cleaning_up",
+            expired_at,
+            stale_started,
+            "old_token",
+        ))
+
+        conn.commit()
+
+    result = recover_stale_cleanup_job(
+        job_id=job_id,
+        db_path=str(db_path),
+        project_root=str(tmp_path),
+    )
+
+    assert result["status"] == "expired"
+    assert result["deleted_count"] == 1
+    assert result["recovered"] is True
+
+    assert not output_file.exists()
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("""
+            SELECT status, cleanup_started_at, cleanup_token
+            FROM jobs
+            WHERE job_id = ?
+        """, (job_id,)).fetchone()
+
+    assert row == ("expired", None, None)
+
+
+def test_recover_cleanup_rejects_recent_reservation(tmp_path):
+    """
+    Recent cleanup reservations must not be reclaimed.
+    """
+
+    db_path = tmp_path / "recent_recovery_test.db"
+
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    output_file = output_dir / f"{job_id}.csv"
+    output_file.write_text("preserve me", encoding="utf-8")
+
+    now = datetime.now(timezone.utc)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                expires_at TEXT,
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO jobs (
+                job_id,
+                status,
+                expires_at,
+                cleanup_started_at,
+                cleanup_token
+            )
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            job_id,
+            "cleaning_up",
+            (now - timedelta(hours=2)).isoformat(),
+            (now - timedelta(minutes=5)).isoformat(),
+            "current_token",
+        ))
+
+        conn.commit()
+
+    result = recover_stale_cleanup_job(
+        job_id=job_id,
+        db_path=str(db_path),
+        project_root=str(tmp_path),
+    )
+
+    assert result["status"] == "not_stale"
+
+    # The file must remain untouched.
+    assert output_file.exists()
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("""
+            SELECT status, cleanup_token
+            FROM jobs
+            WHERE job_id = ?
+        """, (job_id,)).fetchone()
+
+    assert row == ("cleaning_up", "current_token")
+
+
+def test_recover_cleanup_rejects_busy_worker(tmp_path):
+    """
+    Recovery must not run while another worker
+    holds the cleanup lock.
+    """
+
+    project_root = str(tmp_path)
+    db_path = tmp_path / "busy_recovery_test.db"
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    # Simulate another active cleanup worker.
+    with cleanup_worker_lock(project_root):
+
+        result = recover_stale_cleanup_job(
+            job_id=job_id,
+            db_path=str(db_path),
+            project_root=project_root,
+        )
+
+        assert result == {
+            "job_id": job_id,
+            "status": "worker_busy",
+        }
+
+    # Recovery must not create or modify a database.
+    assert not db_path.exists()
+
+def test_recover_cleanup_handles_deletion_failure(
+    tmp_path,
+    monkeypatch,
+):
+    """
+    A deletion failure during recovery must leave
+    the job reserved and must not mark it expired.
+    """
+
+    db_path = tmp_path / "recovery_failure_test.db"
+
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    output_file = output_dir / f"{job_id}.csv"
+    output_file.write_text("preserve me", encoding="utf-8")
+
+    now = datetime.now(timezone.utc)
+    expired_at = (now - timedelta(hours=2)).isoformat()
+    stale_started = (now - timedelta(minutes=30)).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                expires_at TEXT,
+                cleanup_started_at TEXT,
+                cleanup_token TEXT
+            )
+        """)
+
+        conn.execute("""
+            INSERT INTO jobs (
+                job_id,
+                status,
+                expires_at,
+                cleanup_started_at,
+                cleanup_token
+            )
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            job_id,
+            "cleaning_up",
+            expired_at,
+            stale_started,
+            "old_token",
+        ))
+
+        conn.commit()
+
+    original_unlink = Path.unlink
+
+    def failing_unlink(self, *args, **kwargs):
+        if self == output_file:
+            raise PermissionError("Simulated recovery deletion failure")
+
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    result = recover_stale_cleanup_job(
+        job_id=job_id,
+        db_path=str(db_path),
+        project_root=str(tmp_path),
+    )
+
+    assert result["status"] == "recovery_failed"
+    assert result["deleted_count"] == 0
+    assert len(result["errors"]) == 1
+
+    # The failed file must remain.
+    assert output_file.exists()
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("""
+            SELECT status, cleanup_started_at, cleanup_token
+            FROM jobs
+            WHERE job_id = ?
+        """, (job_id,)).fetchone()
+
+    assert row[0] == "cleaning_up"
+    assert row[1] is not None
+    assert row[2] is not None
+    assert row[2] != "old_token"
+
+
+def test_get_job_files_rejects_symlinked_directories(tmp_path):
+    """
+    Symlinked input/output directories must not be searched.
+    """
+
+    job_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    external_dir = tmp_path / "external"
+    external_dir.mkdir()
+
+    external_file = external_dir / f"{job_id}.csv"
+    external_file.write_text(
+        "must not be selected",
+        encoding="utf-8",
+    )
+
+    input_dir = tmp_path / "input"
+
+    try:
+        input_dir.symlink_to(
+            external_dir,
+            target_is_directory=True,
+        )
+    except (OSError, NotImplementedError):
+        pytest.skip(
+            "Directory symlinks unavailable on this system"
+        )
+
+    files = get_job_files(
+        job_id=job_id,
+        project_root=str(tmp_path),
+    )
+
+    assert files == []
+    assert external_file.exists()

@@ -120,8 +120,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     input_file TEXT,
     output_file TEXT,
     completed_at TEXT,
-    expires_at TEXT
-    cleanup_started_at TEXT
+    expires_at TEXT,
+    cleanup_started_at TEXT,
+    cleanup_token TEXT
 )
 """)
 
@@ -140,7 +141,7 @@ except sqlite3.OperationalError:
 # DATABASE MIGRATION: Retention timestamps
 # ------------------------------------------------------------
 
-for column in ("completed_at", "expires_at", "cleanup_started_at"):
+for column in ("completed_at", "expires_at", "cleanup_started_at", "cleanup_token",):
     cursor.execute("PRAGMA table_info(jobs)")
 
     existing_columns = {

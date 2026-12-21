@@ -10,7 +10,8 @@ Initial implementation:
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
+from filelock import FileLock, Timeout
 
 
 def find_expired_jobs(db_path: str = "glynn_cleaner.db") -> list[dict]:
@@ -148,7 +149,20 @@ def get_job_files(job_id: str, project_root: str = ".") -> list[Path]:
     matched_files = []
 
     for directory, names in filenames.items():
-        approved_dir = (root / directory).resolve()
+
+        directory_path = root / directory
+
+        # Reject symbolic links at the directory level.
+        if directory_path.is_symlink():
+            continue
+
+        approved_dir = directory_path.resolve()
+
+        # Ensure the directory remains inside the project root.
+        try:
+            approved_dir.relative_to(root)
+        except ValueError:
+            continue
 
         for filename in names:
             candidate = approved_dir / filename
@@ -169,32 +183,138 @@ def get_job_files(job_id: str, project_root: str = ".") -> list[Path]:
     return matched_files
 
 
-def reserve_job_for_cleanup(conn, job_id: str, now_iso: str) -> bool:
+def reserve_job_for_cleanup(
+    conn,
+    job_id: str,
+    now_iso: str,
+) -> str | None:
     """
-    Atomically reserve an expired, eligible job for cleanup.
+    Atomically reserve an expired job for cleanup.
 
-    Returns True only if exactly one job was reserved.
+    Returns a unique reservation token on success,
+    or None when the job is not eligible.
     """
+
+    token = str(uuid4())
 
     cursor = conn.execute("""
         UPDATE jobs
         SET status = 'cleaning_up',
-            cleanup_started_at = ?
+            cleanup_started_at = ?,
+            cleanup_token = ?
         WHERE job_id = ?
-        AND status IN (
-            'awaiting_payment',
-            'completed',
-            'failed'
-        )
-        AND expires_at IS NOT NULL
-        AND expires_at <= ?
+          AND status IN (
+              'awaiting_payment',
+              'completed',
+              'failed'
+          )
+          AND expires_at IS NOT NULL
+          AND expires_at <= ?
     """, (
         now_iso,
+        token,
         job_id,
         now_iso
     ))
 
+    if cursor.rowcount == 1:
+        return token
+
+    return None
+
+
+def reclaim_stale_cleanup_job(
+    conn,
+    job_id: str,
+    now_iso: str,
+    stale_minutes: int = 15,
+) -> str | None:
+    """
+    Replace the reservation token for a stale cleanup job.
+
+    Returns a new token on success, otherwise None.
+
+    This function does not delete files.
+    """
+
+    now = datetime.fromisoformat(now_iso)
+
+    if now.tzinfo is None:
+        return None
+
+    cutoff = now - timedelta(minutes=stale_minutes)
+    new_token = str(uuid4())
+
+    cursor = conn.execute("""
+        UPDATE jobs
+        SET cleanup_started_at = ?,
+            cleanup_token = ?
+        WHERE job_id = ?
+          AND status = 'cleaning_up'
+          AND cleanup_started_at IS NOT NULL
+          AND cleanup_started_at <= ?
+    """, (
+        now_iso,
+        new_token,
+        job_id,
+        cutoff.isoformat(),
+    ))
+
+    if cursor.rowcount == 1:
+        return new_token
+
+    return None
+
+
+def complete_job_cleanup(
+    conn,
+    job_id: str,
+    cleanup_token: str,
+) -> bool:
+    """
+    Mark a job as expired only if the cleanup token matches.
+
+    Returns True when the job was updated successfully.
+    """
+
+    cursor = conn.execute("""
+        UPDATE jobs
+        SET status = 'expired',
+            cleanup_started_at = NULL,
+            cleanup_token = NULL
+        WHERE job_id = ?
+          AND status = 'cleaning_up'
+          AND cleanup_token = ?
+    """, (
+        job_id,
+        cleanup_token
+    ))
+
     return cursor.rowcount == 1
+
+
+def verify_cleanup_token(
+    conn,
+    job_id: str,
+    cleanup_token: str,
+) -> bool:
+    """
+    Confirm that a job is currently reserved
+    by the supplied cleanup token.
+    """
+
+    row = conn.execute("""
+        SELECT 1
+        FROM jobs
+        WHERE job_id = ?
+          AND status = 'cleaning_up'
+          AND cleanup_token = ?
+    """, (
+        job_id,
+        cleanup_token
+    )).fetchone()
+
+    return row is not None
 
 
 def _delete_job_files(files: list[Path]) -> tuple[int, list[str]]:
@@ -261,3 +381,195 @@ def cleanup_expired_jobs(
         })
 
     return cleanup_results
+
+
+def _execute_expired_job_cleanup_unlocked(
+    job_id: str,
+    db_path: str,
+    project_root: str,
+) -> dict:
+    """
+    Execute cleanup for one expired job.
+
+    Intended for controlled testing before scheduling.
+    """
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        token = reserve_job_for_cleanup(
+            conn,
+            job_id,
+            now_iso,
+        )
+
+        if token is None:
+            return {
+                "job_id": job_id,
+                "status": "not_eligible",
+            }
+
+        conn.commit()
+
+        if not verify_cleanup_token(conn, job_id, token):
+            return {
+                "job_id": job_id,
+                "status": "reservation_lost",
+            }
+
+        files = get_job_files(
+            job_id=job_id,
+            project_root=project_root,
+        )
+
+        deleted_count, errors = _delete_job_files(files)
+
+        if errors:
+            return {
+                "job_id": job_id,
+                "status": "cleanup_failed",
+                "deleted_count": deleted_count,
+                "errors": errors,
+            }
+
+        if not complete_job_cleanup(conn, job_id, token):
+            return {
+                "job_id": job_id,
+                "status": "completion_failed",
+            }
+
+        conn.commit()
+
+        return {
+            "job_id": job_id,
+            "status": "expired",
+            "deleted_count": deleted_count,
+        }
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def cleanup_worker_lock(project_root: str):
+    """
+    Prevent overlapping cleanup workers using a file lock.
+
+    Raises Timeout if another worker holds the lock.
+    """
+
+    lock_path = (
+        Path(project_root) / ".glynn-cleaner-cleanup.lock"
+    )
+
+    lock = FileLock(str(lock_path), timeout=0)
+
+    with lock:
+        yield
+
+
+def execute_locked_expired_job_cleanup(
+    job_id: str,
+    db_path: str,
+    project_root: str,
+) -> dict:
+    """
+    Execute cleanup while holding the process-level lock.
+
+    Prevent overlapping cleanup operations.
+    """
+
+    try:
+        with cleanup_worker_lock(project_root):
+            return _execute_expired_job_cleanup_unlocked(
+                job_id=job_id,
+                db_path=db_path,
+                project_root=project_root,
+            )
+
+    except Timeout:
+        return {
+            "job_id": job_id,
+            "status": "worker_busy",
+        }
+
+def recover_stale_cleanup_job(
+    job_id: str,
+    db_path: str,
+    project_root: str,
+    stale_minutes: int = 15,
+) -> dict:
+    """
+    Manually recover a stale cleanup reservation.
+
+    Must only be used when the previous worker
+    has been confirmed stopped.
+    """
+
+    try:
+        with cleanup_worker_lock(project_root):
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            with sqlite3.connect(db_path) as conn:
+
+                token = reclaim_stale_cleanup_job(
+                    conn,
+                    job_id,
+                    now_iso,
+                    stale_minutes=stale_minutes,
+                )
+
+                if token is None:
+                    return {
+                        "job_id": job_id,
+                        "status": "not_stale",
+                    }
+
+                conn.commit()
+
+                if not verify_cleanup_token(
+                    conn,
+                    job_id,
+                    token,
+                ):
+                    return {
+                        "job_id": job_id,
+                        "status": "reservation_lost",
+                    }
+
+                files = get_job_files(
+                    job_id=job_id,
+                    project_root=project_root,
+                )
+
+                deleted_count, errors = _delete_job_files(files)
+
+                if errors:
+                    return {
+                        "job_id": job_id,
+                        "status": "recovery_failed",
+                        "deleted_count": deleted_count,
+                        "errors": errors,
+                    }
+
+                if not complete_job_cleanup(conn, job_id, token):
+                    return {
+                        "job_id": job_id,
+                        "status": "completion_failed",
+                    }
+
+                conn.commit()
+
+                return {
+                    "job_id": job_id,
+                    "status": "expired",
+                    "deleted_count": deleted_count,
+                    "recovered": True,
+                }
+
+    except Timeout:
+        return {
+            "job_id": job_id,
+            "status": "worker_busy",
+        }
