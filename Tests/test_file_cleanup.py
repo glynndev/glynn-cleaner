@@ -6,6 +6,9 @@ from datetime import datetime, timedelta, timezone
 from glynn_cleaner.helpers.file_cleanup import find_expired_jobs
 from glynn_cleaner.helpers.file_cleanup import get_job_files
 from glynn_cleaner.helpers.file_cleanup import cleanup_expired_jobs
+from glynn_cleaner.helpers.file_cleanup import _delete_job_files
+from glynn_cleaner.helpers.file_cleanup import reserve_job_for_cleanup
+from glynn_cleaner.helpers.file_cleanup import find_stale_cleanup_jobs
 
 
 def test_find_expired_jobs(tmp_path):
@@ -349,3 +352,203 @@ def test_cleanup_expired_jobs_dry_run(tmp_path):
 
     assert statuses[expired_id] == "completed"
     assert statuses[active_id] == "awaiting_payment"
+
+
+def test_delete_job_files_removes_temporary_files(tmp_path):
+    """
+    Verify that the deletion helper removes only
+    the temporary files explicitly supplied.
+    """
+
+    file_one = tmp_path / "test_one.csv"
+    file_two = tmp_path / "test_two.csv"
+    unrelated = tmp_path / "important_data.csv"
+
+    file_one.write_text("delete me", encoding="utf-8")
+    file_two.write_text("delete me too", encoding="utf-8")
+    unrelated.write_text("keep me", encoding="utf-8")
+
+    deleted_count, errors = _delete_job_files([
+        file_one,
+        file_two,
+    ])
+
+    assert deleted_count == 2
+    assert errors == []
+
+    assert not file_one.exists()
+    assert not file_two.exists()
+    assert unrelated.exists()
+
+
+def test_delete_job_files_handles_missing_files(tmp_path):
+    """
+    Missing files should be treated as already removed.
+    """
+
+    existing_file = tmp_path / "existing.csv"
+    missing_file = tmp_path / "missing.csv"
+
+    existing_file.write_text("temporary data", encoding="utf-8")
+
+    deleted_count, errors = _delete_job_files([
+        existing_file,
+        missing_file,
+    ])
+
+    assert deleted_count == 1
+    assert errors == []
+
+    assert not existing_file.exists()
+    assert not missing_file.exists()
+
+
+def test_reserve_job_for_cleanup(tmp_path):
+    """
+    Only expired, eligible jobs should be reserved.
+    """
+
+    db_path = tmp_path / "reservation_test.db"
+
+    now = datetime.now(timezone.utc)
+    expired = (now - timedelta(hours=1)).isoformat()
+    future = (now + timedelta(hours=1)).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                expires_at TEXT,
+                cleanup_started_at TEXT
+            )
+        """)
+
+        conn.executemany("""
+            INSERT INTO jobs (job_id, status, expires_at)
+            VALUES (?, ?, ?)
+        """, [
+            ("expired_unpaid", "awaiting_payment", expired),
+            ("expired_completed", "completed", expired),
+            ("expired_failed", "failed", expired),
+            ("active_unpaid", "awaiting_payment", future),
+            ("paid_job", "paid", expired),
+            ("processing_job", "processing", expired),
+        ])
+
+        conn.commit()
+
+        assert reserve_job_for_cleanup(
+            conn, "expired_unpaid", now.isoformat()
+        )
+
+        assert reserve_job_for_cleanup(
+            conn, "expired_completed", now.isoformat()
+        )
+
+        assert reserve_job_for_cleanup(
+            conn, "expired_failed", now.isoformat()
+        )
+
+        assert not reserve_job_for_cleanup(
+            conn, "active_unpaid", now.isoformat()
+        )
+
+        assert not reserve_job_for_cleanup(
+            conn, "paid_job", now.isoformat()
+        )
+
+        assert not reserve_job_for_cleanup(
+            conn, "processing_job", now.isoformat()
+        )
+
+        # A job must not be reserved twice.
+        assert not reserve_job_for_cleanup(
+            conn, "expired_unpaid", now.isoformat()
+        )
+
+        conn.commit()
+
+        statuses = dict(
+            conn.execute("SELECT job_id, status FROM jobs")
+        )
+
+    assert statuses["expired_unpaid"] == "cleaning_up"
+    assert statuses["expired_completed"] == "cleaning_up"
+    assert statuses["expired_failed"] == "cleaning_up"
+
+    assert statuses["active_unpaid"] == "awaiting_payment"
+    assert statuses["paid_job"] == "paid"
+    assert statuses["processing_job"] == "processing"
+
+    # Verify cleanup reservation timestamps.
+    with sqlite3.connect(db_path) as conn:
+        timestamps = dict(
+            conn.execute(
+                "SELECT job_id, cleanup_started_at FROM jobs"
+            )
+        )
+
+    assert timestamps["expired_unpaid"] == now.isoformat()
+    assert timestamps["expired_completed"] == now.isoformat()
+    assert timestamps["expired_failed"] == now.isoformat()
+
+    assert timestamps["active_unpaid"] is None
+    assert timestamps["paid_job"] is None
+    assert timestamps["processing_job"] is None
+
+
+def test_find_stale_cleanup_jobs(tmp_path):
+    """
+    Identify cleanup jobs older than the recovery threshold.
+    """
+
+    db_path = tmp_path / "stale_cleanup_test.db"
+
+    now = datetime.now(timezone.utc)
+
+    stale_time = (now - timedelta(minutes=30)).isoformat()
+    recent_time = (now - timedelta(minutes=5)).isoformat()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY,
+                status TEXT,
+                cleanup_started_at TEXT
+            )
+        """)
+
+        conn.executemany("""
+            INSERT INTO jobs (
+                job_id,
+                status,
+                cleanup_started_at
+            )
+            VALUES (?, ?, ?)
+        """, [
+            ("stale_job", "cleaning_up", stale_time),
+            ("recent_job", "cleaning_up", recent_time),
+            ("completed_job", "completed", stale_time),
+            ("missing_timestamp", "cleaning_up", None),
+            ("invalid_timestamp", "cleaning_up", "not-a-date"),
+        ])
+
+        conn.commit()
+
+    results = find_stale_cleanup_jobs(
+        db_path=str(db_path),
+        stale_minutes=15,
+    )
+
+    job_ids = {job["job_id"] for job in results}
+
+    assert job_ids == {"stale_job"}
+
+    # Verify that no database records were modified.
+    with sqlite3.connect(db_path) as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM jobs"
+        ).fetchone()[0]
+
+    assert count == 5
