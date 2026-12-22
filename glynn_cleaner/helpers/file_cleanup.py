@@ -333,6 +333,13 @@ def _delete_job_files(files: list[Path]) -> tuple[int, list[str]]:
 
     for path in files:
         try:
+            # Reject parent directories replaced by symbolic links.
+            if path.parent.is_symlink():
+                errors.append(
+                    f"{path.name}: symbolic link detected in parent directory"
+                )
+                continue
+
             # Reject symbolic links introduced after file selection.
             if path.is_symlink():
                 errors.append(

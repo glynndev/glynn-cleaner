@@ -1731,3 +1731,52 @@ def test_delete_job_files_rejects_symlink_after_selection(tmp_path):
     assert errors
     assert target_file.is_symlink()
     assert external_file.read_text(encoding="utf-8") == "must survive"
+
+
+def test_delete_job_files_rejects_symlinked_parent_after_selection(tmp_path):
+    """
+    A parent directory replaced by a symlink after file
+    selection must not allow deletion outside the approved directory.
+    """
+    from uuid import uuid4
+
+    job_id = str(uuid4())
+
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+
+    original_file = input_dir / f"{job_id}.csv"
+    original_file.write_text("original upload", encoding="utf-8")
+
+    selected = get_job_files(
+        job_id=job_id,
+        project_root=str(tmp_path),
+    )
+
+    assert selected == [original_file]
+
+    external_dir = tmp_path / "external"
+    external_dir.mkdir()
+
+    external_file = external_dir / f"{job_id}.csv"
+    external_file.write_text("must survive", encoding="utf-8")
+
+    # Preserve the original directory and its file.
+    preserved_dir = tmp_path / "input_preserved"
+    input_dir.rename(preserved_dir)
+
+    try:
+        input_dir.symlink_to(
+            external_dir,
+            target_is_directory=True,
+        )
+    except (OSError, NotImplementedError):
+        pytest.skip("Directory symlinks unavailable on this system")
+
+    deleted_count, errors = _delete_job_files(selected)
+
+    assert deleted_count == 0
+    assert errors
+    assert external_file.exists()
+    assert external_file.read_text(encoding="utf-8") == "must survive"
+    assert (preserved_dir / f"{job_id}.csv").exists()
