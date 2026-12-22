@@ -1690,3 +1690,44 @@ def test_get_job_files_rejects_symlinked_directories(tmp_path):
 
     assert files == []
     assert external_file.exists()
+
+
+def test_delete_job_files_rejects_symlink_after_selection(tmp_path):
+    """
+    A file replaced by a symlink after selection must not
+    be deleted by the cleanup helper.
+    """
+
+    from uuid import uuid4
+
+    job_id = str(uuid4())
+
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+
+    target_file = input_dir / f"{job_id}.csv"
+    target_file.write_text("original upload", encoding="utf-8")
+
+    external_file = tmp_path / "important_data.csv"
+    external_file.write_text("must survive", encoding="utf-8")
+
+    selected = get_job_files(
+        job_id=job_id,
+        project_root=str(tmp_path),
+    )
+
+    assert selected == [target_file]
+
+    target_file.unlink()
+
+    try:
+        os.symlink(external_file, target_file)
+    except (OSError, NotImplementedError):
+        pytest.skip("File symlinks unavailable on this system")
+
+    deleted_count, errors = _delete_job_files(selected)
+
+    assert deleted_count == 0
+    assert errors
+    assert target_file.is_symlink()
+    assert external_file.read_text(encoding="utf-8") == "must survive"

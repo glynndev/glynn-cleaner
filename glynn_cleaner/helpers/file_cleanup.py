@@ -333,6 +333,13 @@ def _delete_job_files(files: list[Path]) -> tuple[int, list[str]]:
 
     for path in files:
         try:
+            # Reject symbolic links introduced after file selection.
+            if path.is_symlink():
+                errors.append(
+                    f"{path.name}: symbolic link detected during deletion"
+                )
+                continue
+
             if path.exists():
                 path.unlink()
                 deleted_count += 1
