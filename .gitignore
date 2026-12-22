@@ -50,3 +50,6 @@ output/*_report.txt
 !input/test_dataset.csv
 output/
 
+# Verified pre-live-cleanup backups
+/glynn_cleaner_files_pre_live_cleanup_backup.zip
+/glynn_cleaner_output_pre_live_cleanup_backup.zip
